@@ -41,6 +41,10 @@ type Row struct {
 	PendingCount     *int64 `json:"pending_count,omitempty"`
 	UnknownCount     *int64 `json:"unknown_count,omitempty"`
 	CostCategory     string `json:"cost_category,omitempty"`
+
+	// 旧版项目指标响应可以省略自动确认统计。
+	AutoConfirmedMinutes int64 `json:"auto_confirmed_minutes,omitempty"`
+	AutoConfirmedCount   int64 `json:"auto_confirmed_count,omitempty"`
 }
 
 // Scope 只能由已验签且已在线复核的主体构造，不接收浏览器声明。
