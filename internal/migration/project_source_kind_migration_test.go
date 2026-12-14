@@ -33,11 +33,11 @@ func TestEmbeddedMigrationAddsProjectSourceKind(t *testing.T) {
 	if sourceKind == "" {
 		t.Fatalf("embedded migrations do not contain a %s migration", name)
 	}
-	// 版本必须紧接在既有历史（000040）之后；Load 已校验 000001..N 连续。
-	if foundVersion != 41 {
-		t.Fatalf("migration version = %d, want 41", foundVersion)
+	// 版本必须紧接在既有历史（000042 指标事实代次）之后；Load 已校验 000001..N 连续。
+	if foundVersion != 43 {
+		t.Fatalf("migration version = %d, want 43", foundVersion)
 	}
-	if len(previousItems) != 40 || previousItems[len(previousItems)-1].Name != "alert_rule_notification" {
+	if len(previousItems) != 42 || previousItems[len(previousItems)-1].Name != "metric_fact_generations" {
 		t.Fatalf("source kind 迁移没有接在既有历史之后：%d 个前置迁移", len(previousItems))
 	}
 
