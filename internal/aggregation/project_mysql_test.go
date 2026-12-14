@@ -224,5 +224,45 @@ func TestProjectProjectionRealMySQLPublicationAndFencing(t *testing.T) {
 	if len(legacyStages) != 2 || legacyStages[0] != "" || legacyStages[1] != "" {
 		t.Fatalf("real legacy report_stage = %v, want empty", legacyStages)
 	}
+	// source_kind（schema 2）经同一 stage 的 INSERT 与 stage→dim 的
+	// INSERT ... SELECT 原样搬运；旧 PM（schema 1）行落未采集空串。
+	// 真实 MySQL 上确认列清单同时包含 source_kind。
+	attempt, e = r.beginProjectProjection(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	summary, e = readProjectSnapshot(ctx, bytes.NewReader(projectFixtureWithSourceKind(t)), r.tenantID, ProjectProjectionOptions{}, projectAttemptSink{r, attempt})
+	if e != nil {
+		t.Fatal(e)
+	}
+	var stagedSources []struct {
+		ProjectID, SourceKind string
+	}
+	if e = db.Table("project_projection_stage").Select("project_id, source_kind").Where("tenant_id=? AND run_id=?", r.tenantID, attempt.RunID).Order("project_id").Scan(&stagedSources).Error; e != nil {
+		t.Fatal(e)
+	}
+	if len(stagedSources) != 2 || stagedSources[0].SourceKind != "NATIVE" || stagedSources[1].SourceKind != "HISTORICAL" {
+		t.Fatalf("real staged source_kind = %+v", stagedSources)
+	}
+	if e = r.publishProjectProjection(ctx, attempt, summary); e != nil {
+		t.Fatal(e)
+	}
+	var publishedSources []struct {
+		ProjectID, SourceKind string
+	}
+	if e = db.Table("dim_project").Select("project_id, source_kind").Where("tenant_id=?", r.tenantID).Order("project_id").Scan(&publishedSources).Error; e != nil {
+		t.Fatal(e)
+	}
+	if len(publishedSources) != 2 || publishedSources[0].SourceKind != "NATIVE" || publishedSources[1].SourceKind != "HISTORICAL" {
+		t.Fatalf("real published source_kind = %+v", publishedSources)
+	}
+	importProject(t, r, projectFixture(t))
+	var legacySources []string
+	if e = db.Table("dim_project").Select("source_kind").Where("tenant_id=?", r.tenantID).Order("project_id").Scan(&legacySources).Error; e != nil {
+		t.Fatal(e)
+	}
+	if len(legacySources) != 2 || legacySources[0] != "" || legacySources[1] != "" {
+		t.Fatalf("real legacy source_kind = %v, want empty", legacySources)
+	}
 	t.Log("real migrations, invisible staging, atomic replacement/rollback, generation/license/queue fencing and tenant-scoped verified empty passed")
 }
