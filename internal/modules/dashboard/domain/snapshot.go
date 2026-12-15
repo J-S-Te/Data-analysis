@@ -118,8 +118,10 @@ type TrendPoint struct {
 
 // ProjectDetail 为已发布项目投影的脱敏明细。
 type ProjectDetail struct {
-	ProjectID    string `json:"project_id"`
-	Name         string `json:"name"`
+	ProjectID string `json:"project_id"`
+	Name      string `json:"name"`
+	// SourceKind 是项目来源（CONTRACT/NATIVE/HISTORICAL）；旧快照无此维度时为空串。
+	SourceKind   string `json:"source_kind"`
 	Status       string `json:"status"`
 	Manager      string `json:"manager"`
 	OwnerOrgID   string `json:"owner_org_id"`
