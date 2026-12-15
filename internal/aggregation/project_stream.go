@@ -350,9 +350,9 @@ func readProjectSnapshot(ctx context.Context, reader io.Reader, expectedTenant s
 				return fail(e)
 			}
 			checksum := hex.EncodeToString(hash.Sum(nil))
-			// end 与 header 各自接受 1/2：旧 PM 发 1、新 PM 发 2；行级强校验只由
-			// header 版本决定，end 版本仅用于协议完整性，不做跨行版本推断。
-			if (end.SchemaVersion != 1 && end.SchemaVersion != 2) || end.TenantID != expectedTenant || end.SnapshotID != header.SnapshotID || end.Total != summary.Total || end.ChecksumSHA256 != checksum {
+			// end 必须与 header 声明同一协议版本：行级 source_kind 的强校验只由 header
+			// 决定，若 end 允许另一个版本会让协议审计/降级语义混乱。
+			if end.SchemaVersion != header.SchemaVersion || end.TenantID != expectedTenant || end.SnapshotID != header.SnapshotID || end.Total != summary.Total || end.ChecksumSHA256 != checksum {
 				return fail(errors.New("invalid project end summary"))
 			}
 			// Even a second newline or whitespace after end invalidates the response.
