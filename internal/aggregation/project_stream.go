@@ -42,7 +42,8 @@ var projectRowFields = strings.Fields("type tenant_id snapshot_id id name custom
 
 // projectOptionalRowFields 是允许出现在 project 行、但不要求出现的字段。
 // 旧 PM 不发这些键时按“未采集”落空串；新 PM 发出时逐个校验。
-var projectOptionalRowFields = strings.Fields("report_stage")
+// source_kind 是否必须出现由 header.schema_version 决定（schema 2 起必填）。
+var projectOptionalRowFields = strings.Fields("report_stage source_kind")
 
 var projectEndFields = strings.Fields("type schema_version tenant_id snapshot_id total checksum_sha256")
 
@@ -68,6 +69,52 @@ func validateProjectReportStage(raw json.RawMessage) error {
 	}
 	if !validProjectReportStage(value) {
 		return errors.New("invalid project report stage")
+	}
+	return nil
+}
+
+// projectSourceKinds 是 PM 项目来源（source_kind）的封闭词表。
+// PM 在 schema_version=2 起对每个 project 行始终输出该键，取值非空且只在这三值内；
+// 数据分析侧只校验与存储，不自行推断或改写来源。
+var projectSourceKinds = map[string]bool{
+	"CONTRACT":   true,
+	"NATIVE":     true,
+	"HISTORICAL": true,
+}
+
+// validProjectSourceKind 校验来源码：只接受封闭词表内的精确值，
+// 因此前后空格、大小写变体、超长字符串和非 ASCII 都会被拒绝（fail-closed）。
+func validProjectSourceKind(value string) bool {
+	return utf8.ValidString(value) && utf8.RuneCountInString(value) <= 16 && projectSourceKinds[value]
+}
+
+// validateProjectSourceKind 校验 project 行 source_kind 的原始片段与 header 版本：
+//   - schema 2 起该键必须出现，且必须是 CONTRACT/NATIVE/HISTORICAL 之一（非空）；
+//   - schema 1（旧 PM）允许缺失，缺失按未采集落空串；若出现，只接受三值词表
+//     或空串（显式未采集），其它未知值一律拒绝。
+//
+// 缺失是否合法取决于版本，因此调用方必须传入键是否出现；null 已在
+// projectObject 的解码阶段拒绝，不会进入本函数。
+func validateProjectSourceKind(raw json.RawMessage, present bool, schemaVersion int) error {
+	if !present {
+		if schemaVersion == 2 {
+			return errors.New("missing project source kind")
+		}
+		return nil
+	}
+	var value string
+	if e := json.Unmarshal(raw, &value); e != nil {
+		return errors.New("invalid project source kind")
+	}
+	if value == "" {
+		// 空串只表达“未采集”，仅旧协议允许；schema 2 的 PM 始终输出非空来源。
+		if schemaVersion == 2 {
+			return errors.New("invalid project source kind")
+		}
+		return nil
+	}
+	if !validProjectSourceKind(value) {
+		return errors.New("invalid project source kind")
 	}
 	return nil
 }
@@ -186,6 +233,11 @@ func validateProjectRow(p ProjectProjection) error {
 	if !validProjectReportStage(p.ReportStage) {
 		return errors.New("invalid project report stage")
 	}
+	// source_kind 对旧协议可缺失并落空串；直接 staging 也复核词表，
+	// 不能让空串以外的未知来源绕过 reader 的契约（schema 2 必填由 reader 判定）。
+	if p.SourceKind != "" && !validProjectSourceKind(p.SourceKind) {
+		return errors.New("invalid project source kind")
+	}
 	for _, at := range []time.Time{p.CreatedAt, p.UpdatedAt, p.SourceUpdatedAt} {
 		if _, offset := at.Zone(); offset != 0 {
 			return errors.New("project timestamps must be UTC")
@@ -255,7 +307,8 @@ func readProjectSnapshot(ctx context.Context, reader io.Reader, expectedTenant s
 	if e != nil {
 		return fail(e)
 	}
-	if header.Type != "header" || header.SchemaVersion != 1 || header.TenantID != expectedTenant || !projectIdentifier(header.SnapshotID, 128) {
+	// schema 1=旧 PM（无 source_kind）；schema 2=同批 PM（source_kind 必填）。
+	if header.Type != "header" || (header.SchemaVersion != 1 && header.SchemaVersion != 2) || header.TenantID != expectedTenant || !projectIdentifier(header.SnapshotID, 128) {
 		return fail(errors.New("invalid project header"))
 	}
 	summary := ProjectSnapshotSummary{TenantID: expectedTenant, SnapshotID: header.SnapshotID, SourceSnapshotAt: at}
@@ -297,7 +350,9 @@ func readProjectSnapshot(ctx context.Context, reader io.Reader, expectedTenant s
 				return fail(e)
 			}
 			checksum := hex.EncodeToString(hash.Sum(nil))
-			if end.SchemaVersion != 1 || end.TenantID != expectedTenant || end.SnapshotID != header.SnapshotID || end.Total != summary.Total || end.ChecksumSHA256 != checksum {
+			// end 必须与 header 声明同一协议版本：行级 source_kind 的强校验只由 header
+			// 决定，若 end 允许另一个版本会让协议审计/降级语义混乱。
+			if end.SchemaVersion != header.SchemaVersion || end.TenantID != expectedTenant || end.SnapshotID != header.SnapshotID || end.Total != summary.Total || end.ChecksumSHA256 != checksum {
 				return fail(errors.New("invalid project end summary"))
 			}
 			// Even a second newline or whitespace after end invalidates the response.
@@ -327,6 +382,10 @@ func readProjectSnapshot(ctx context.Context, reader io.Reader, expectedTenant s
 			if e = validateProjectReportStage(rawStage); e != nil {
 				return fail(e)
 			}
+		}
+		rawSourceKind, hasSourceKind := fields["source_kind"]
+		if e = validateProjectSourceKind(rawSourceKind, hasSourceKind, header.SchemaVersion); e != nil {
+			return fail(e)
 		}
 		for _, key := range []string{"created_at", "updated_at", "source_updated_at"} {
 			if _, e = projectUTCTime(fields[key]); e != nil {

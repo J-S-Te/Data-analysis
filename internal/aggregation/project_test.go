@@ -32,6 +32,16 @@ const projectFixtureV2 = `{"type":"header","schema_version":1,"tenant_id":"synth
 {"type":"end","schema_version":1,"tenant_id":"synthetic-tenant","snapshot_id":"synthetic-project-snapshot-v2","total":2,"checksum_sha256":"345463c31163adcce76aa9f7832313097a622e5a03cebf3f80b90b2f279ec8cc"}
 `
 
+// projectFixtureSchemaTwo 是 PM 快照协议 schema 2 的冻结 fixture：header/end
+// 升为 schema_version=2，每个 project 行始终输出 source_kind（三值之一、非空）
+// 与 report_stage。checksum 按原始行字节冻结，证明校验和仍跟随实际收到的字节。
+// 源：PM 同批发版契约 2026-12-14（PM 侧同字节副本发布后必须保持一致）。
+const projectFixtureSchemaTwo = `{"type":"header","schema_version":2,"tenant_id":"synthetic-tenant","snapshot_id":"synthetic-project-snapshot-schema-2","source_snapshot_at":"2026-10-23T00:00:00.000000123Z"}
+{"type":"project","tenant_id":"synthetic-tenant","snapshot_id":"synthetic-project-snapshot-schema-2","id":"P-001","name":"合成项目：交付完成且部分终止","customer":"合成客户","customer_id":"synthetic-customer","contract":"SYNTHETIC-HT-001","contract_id":"synthetic-contract","category":"合成检测类别","team":"合成团队展示值","manager":"合成经理","manager_identity_id":"synthetic-manager","owner_org_id":"synthetic-org","owner_identity_id":"synthetic-owner","source_kind":"NATIVE","status":"已完成","report_stage":"RECTIFYING","progress":100,"risk":true,"in_flight":false,"service_items":2,"created_at":"2026-10-01T00:00:00Z","updated_at":"2026-10-20T00:00:00Z","source_updated_at":"2026-10-22T00:00:00Z"}
+{"type":"project","tenant_id":"synthetic-tenant","snapshot_id":"synthetic-project-snapshot-schema-2","id":"P-002","name":"合成项目：等待实施","customer":"合成客户","customer_id":"synthetic-customer","contract":"SYNTHETIC-HT-001","contract_id":"synthetic-contract","category":"合成检测类别","team":"合成团队展示值","manager":"合成经理","manager_identity_id":"synthetic-manager","owner_org_id":"synthetic-org","owner_identity_id":"synthetic-owner","source_kind":"HISTORICAL","status":"待实施","report_stage":"","progress":0,"risk":false,"in_flight":true,"service_items":0,"created_at":"2026-10-01T00:00:00Z","updated_at":"2026-10-20T00:00:00Z","source_updated_at":"2026-10-22T00:00:00Z"}
+{"type":"end","schema_version":2,"tenant_id":"synthetic-tenant","snapshot_id":"synthetic-project-snapshot-schema-2","total":2,"checksum_sha256":"2ace2ac7396e4da713d1b6c929f7f74569f50104e17aa423f7203d436cc90e15"}
+`
+
 func projectFixture(t *testing.T) []byte {
 	t.Helper()
 	return []byte(projectFixtureV1)
@@ -39,6 +49,10 @@ func projectFixture(t *testing.T) []byte {
 func projectFixtureWithReportStage(t *testing.T) []byte {
 	t.Helper()
 	return []byte(projectFixtureV2)
+}
+func projectFixtureWithSourceKind(t *testing.T) []byte {
+	t.Helper()
+	return []byte(projectFixtureSchemaTwo)
 }
 func projectWire(t *testing.T, rows ...map[string]any) []byte {
 	t.Helper()
@@ -75,6 +89,10 @@ func projectMap(t *testing.T) map[string]any {
 func projectMapWithReportStage(t *testing.T) map[string]any {
 	t.Helper()
 	return projectMapFrom(t, projectFixtureV2)
+}
+func projectMapWithSourceKind(t *testing.T) map[string]any {
+	t.Helper()
+	return projectMapFrom(t, projectFixtureSchemaTwo)
 }
 func projectMapFrom(t *testing.T, fixture string) map[string]any {
 	t.Helper()
@@ -791,5 +809,189 @@ func TestProjectReportStagePersistsToStageAndDimension(t *testing.T) {
 	}
 	if len(legacy) != 2 || legacy[0].ReportStage != "" || legacy[1].ReportStage != "" {
 		t.Fatalf("legacy report_stage = %+v", legacy)
+	}
+}
+
+// TestProjectStreamAcceptsSchemaTwoSourceKind 覆盖 PM 同批升版契约：
+// schema 2 合法快照必须通过并把 source_kind 原样落进投影；旧 schema 1 快照不带
+// 该键仍按未采集（空串）通过，保证滚动发布期间旧 PM 可用。
+func TestProjectStreamAcceptsSchemaTwoSourceKind(t *testing.T) {
+	for name, tc := range map[string]struct {
+		wire []byte
+		want []string
+	}{
+		"schema1_legacy_without_field": {projectFixture(t), []string{"", ""}},
+		"schema2_with_source_kind":     {projectFixtureWithSourceKind(t), []string{"NATIVE", "HISTORICAL"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sink := &collectingProjectSink{}
+			summary, err := readProjectSnapshot(context.Background(), bytes.NewReader(tc.wire), "synthetic-tenant", ProjectProjectionOptions{}, sink)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if summary.Total != 2 || len(sink.rows) != 2 {
+				t.Fatalf("summary/rows = %+v / %d", summary, len(sink.rows))
+			}
+			for i, row := range sink.rows {
+				if row.SourceKind != tc.want[i] {
+					t.Fatalf("row %d source_kind = %q, want %q", i, row.SourceKind, tc.want[i])
+				}
+			}
+		})
+	}
+	// 冻结 checksum 证明 schema 2 行仍按原始行字节校验，report_stage 行为不变。
+	sink := &collectingProjectSink{}
+	summary, err := readProjectSnapshot(context.Background(), bytes.NewReader(projectFixtureWithSourceKind(t)), "synthetic-tenant", ProjectProjectionOptions{}, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.ChecksumSHA256 != "2ace2ac7396e4da713d1b6c929f7f74569f50104e17aa423f7203d436cc90e15" {
+		t.Fatalf("frozen schema 2 checksum = %q", summary.ChecksumSHA256)
+	}
+	if sink.rows[0].ReportStage != "RECTIFYING" || sink.rows[1].ReportStage != "" {
+		t.Fatalf("schema 2 report_stage = %+v", sink.rows)
+	}
+	// 三值词表逐字接受，且原样落进投影。
+	for _, kind := range []string{"CONTRACT", "NATIVE", "HISTORICAL"} {
+		row := projectMapWithSourceKind(t)
+		row["source_kind"] = kind
+		sink := &collectingProjectSink{}
+		if _, err := readProjectSnapshot(context.Background(), bytes.NewReader(projectWireFrom(t, projectFixtureSchemaTwo, row)), "synthetic-tenant", ProjectProjectionOptions{}, sink); err != nil {
+			t.Fatalf("source_kind %q rejected: %v", kind, err)
+		}
+		if len(sink.rows) != 1 || sink.rows[0].SourceKind != kind {
+			t.Fatalf("source_kind %q persisted as %+v", kind, sink.rows)
+		}
+	}
+	// schema 1 行若显式出现该键：空串（未采集）与三值仍须接受，不能被静默丢弃。
+	for _, kind := range []string{"", "CONTRACT", "NATIVE", "HISTORICAL"} {
+		row := projectMap(t)
+		row["source_kind"] = kind
+		sink := &collectingProjectSink{}
+		if _, err := readProjectSnapshot(context.Background(), bytes.NewReader(projectWire(t, row)), "synthetic-tenant", ProjectProjectionOptions{}, sink); err != nil {
+			t.Fatalf("schema 1 source_kind %q rejected: %v", kind, err)
+		}
+		if len(sink.rows) != 1 || sink.rows[0].SourceKind != kind {
+			t.Fatalf("schema 1 source_kind %q persisted as %+v", kind, sink.rows)
+		}
+	}
+}
+
+// TestProjectStreamRejectsInvalidSourceKind 固定 fail-closed 边界：schema 2 缺失、
+// 空串、未知码、大小写/空白变体、非字符串与超长一律整轮拒收；schema 1 缺失合法，
+// 但显式出现非法值同样拒收，避免旧协议被当成任意字符串的旁路。
+func TestProjectStreamRejectsInvalidSourceKind(t *testing.T) {
+	schemaTwoRejected := map[string]func(map[string]any){
+		"missing":           func(m map[string]any) { delete(m, "source_kind") },
+		"empty":             func(m map[string]any) { m["source_kind"] = "" },
+		"unknown":           func(m map[string]any) { m["source_kind"] = "UNKNOWN" },
+		"lowercase":         func(m map[string]any) { m["source_kind"] = "native" },
+		"leading_space":     func(m map[string]any) { m["source_kind"] = " NATIVE" },
+		"trailing_space":    func(m map[string]any) { m["source_kind"] = "NATIVE " },
+		"inner_space":       func(m map[string]any) { m["source_kind"] = "HISTOR ICAL" },
+		"numeric":           func(m map[string]any) { m["source_kind"] = 1 },
+		"boolean":           func(m map[string]any) { m["source_kind"] = true },
+		"object":            func(m map[string]any) { m["source_kind"] = map[string]any{"code": "NATIVE"} },
+		"non_ascii":         func(m map[string]any) { m["source_kind"] = "原生" },
+		"over_long":         func(m map[string]any) { m["source_kind"] = strings.Repeat("N", 17) },
+		"unknown_and_extra": func(m map[string]any) { m["source_kind"] = "UNKNOWN"; m["extra"] = "x" },
+	}
+	for name, change := range schemaTwoRejected {
+		t.Run("schema2_"+name, func(t *testing.T) {
+			row := projectMapWithSourceKind(t)
+			change(row)
+			if _, err := readProjectSnapshot(context.Background(), bytes.NewReader(projectWireFrom(t, projectFixtureSchemaTwo, row)), "synthetic-tenant", ProjectProjectionOptions{}, &collectingProjectSink{}); err == nil {
+				t.Fatal("invalid schema 2 source_kind accepted")
+			}
+		})
+	}
+	schemaOneRejected := map[string]func(map[string]any){
+		"unknown":       func(m map[string]any) { m["source_kind"] = "UNKNOWN" },
+		"lowercase":     func(m map[string]any) { m["source_kind"] = "historical" },
+		"leading_space": func(m map[string]any) { m["source_kind"] = " CONTRACT" },
+		"numeric":       func(m map[string]any) { m["source_kind"] = 2 },
+		"boolean":       func(m map[string]any) { m["source_kind"] = false },
+		"object":        func(m map[string]any) { m["source_kind"] = map[string]any{"code": "CONTRACT"} },
+		"over_long":     func(m map[string]any) { m["source_kind"] = strings.Repeat("C", 17) },
+	}
+	for name, change := range schemaOneRejected {
+		t.Run("schema1_"+name, func(t *testing.T) {
+			row := projectMap(t)
+			change(row)
+			if _, err := readProjectSnapshot(context.Background(), bytes.NewReader(projectWire(t, row)), "synthetic-tenant", ProjectProjectionOptions{}, &collectingProjectSink{}); err == nil {
+				t.Fatal("invalid schema 1 source_kind accepted")
+			}
+		})
+	}
+	// header/end 的 schema_version 只接受 1 与 2，3 及未知版本必须 fail-closed。
+	lines := bytes.Split(bytes.TrimSpace(projectFixtureWithSourceKind(t)), []byte{'\n'})
+	header := bytes.Replace(lines[0], []byte(`"schema_version":2`), []byte(`"schema_version":3`), 1)
+	headerWire := append(bytes.Join(append([][]byte{header}, lines[1:]...), []byte{'\n'}), '\n')
+	if _, err := readProjectSnapshot(context.Background(), bytes.NewReader(headerWire), "synthetic-tenant", ProjectProjectionOptions{}, &collectingProjectSink{}); err == nil {
+		t.Fatal("header schema_version 3 accepted")
+	}
+	end := bytes.Replace(lines[len(lines)-1], []byte(`"schema_version":2`), []byte(`"schema_version":3`), 1)
+	endWire := append(bytes.Join(append(append([][]byte{}, lines[:len(lines)-1]...), end), []byte{'\n'}), '\n')
+	if _, err := readProjectSnapshot(context.Background(), bytes.NewReader(endWire), "synthetic-tenant", ProjectProjectionOptions{}, &collectingProjectSink{}); err == nil {
+		t.Fatal("end schema_version 3 accepted")
+	}
+}
+
+// TestProjectSourceKindPersistsToStageAndDimension 验证 stage 与 dim 的写入列都
+// 带上 source_kind：schema 2 行原样搬运，schema 1 旧行落未采集空串；直接 staging
+// 也不能绕过词表进入暂存表。
+func TestProjectSourceKindPersistsToStageAndDimension(t *testing.T) {
+	if !strings.Contains(projectInsertColumns, "source_kind") {
+		t.Fatalf("projectInsertColumns missing source_kind: %s", projectInsertColumns)
+	}
+	r := projectRunner(t)
+	ctx := context.Background()
+	a, err := r.beginProjectProjection(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary, err := readProjectSnapshot(ctx, bytes.NewReader(projectFixtureWithSourceKind(t)), r.tenantID, ProjectProjectionOptions{}, projectAttemptSink{r, a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var staged []projectProjectionStage
+	if err = r.aggDB.Where("tenant_id=? AND run_id=?", r.tenantID, a.RunID).Order("project_id").Find(&staged).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(staged) != 2 || staged[0].SourceKind != "NATIVE" || staged[1].SourceKind != "HISTORICAL" {
+		t.Fatalf("staged source_kind = %+v", staged)
+	}
+	if err = r.publishProjectProjection(ctx, a, summary); err != nil {
+		t.Fatal(err)
+	}
+	var published []ProjectProjection
+	if err = r.aggDB.Where("tenant_id=?", r.tenantID).Order("project_id").Find(&published).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(published) != 2 || published[0].SourceKind != "NATIVE" || published[1].SourceKind != "HISTORICAL" {
+		t.Fatalf("published source_kind = %+v", published)
+	}
+	// 旧 PM（schema 1，无字段）仍可发布，source_kind 落未采集空串。
+	importProject(t, r, projectFixture(t))
+	var legacy []ProjectProjection
+	if err = r.aggDB.Where("tenant_id=?", r.tenantID).Order("project_id").Find(&legacy).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(legacy) != 2 || legacy[0].SourceKind != "" || legacy[1].SourceKind != "" {
+		t.Fatalf("legacy source_kind = %+v", legacy)
+	}
+	// 直接 staging（绕过 reader）也必须复核词表，不能写入任意来源码。
+	sink := &collectingProjectSink{}
+	if _, err = readProjectSnapshot(ctx, bytes.NewReader(projectFixtureWithSourceKind(t)), r.tenantID, ProjectProjectionOptions{}, sink); err != nil {
+		t.Fatal(err)
+	}
+	direct, err := r.beginProjectProjection(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := sink.rows[0]
+	row.SourceKind = "BOGUS"
+	if err = r.stageProjectProjection(ctx, direct, []ProjectProjection{row}); err == nil {
+		t.Fatal("direct staging accepted unknown source_kind")
 	}
 }

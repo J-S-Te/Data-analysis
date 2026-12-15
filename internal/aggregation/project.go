@@ -37,6 +37,9 @@ type ProjectProjection struct {
 	OwnerOrgID        string `json:"owner_org_id"`
 	OwnerIdentityID   string `json:"owner_identity_id"`
 	Status            string `json:"status"`
+	// SourceKind 是 PM 项目来源（CONTRACT/NATIVE/HISTORICAL），schema_version=2
+	// 起每行必填；旧 PM（schema 1）不发该键，按未采集落空串。
+	SourceKind string `json:"source_kind" gorm:"column:source_kind;default:''"`
 	// ReportStage 是 PM 派生的报告阶段（空串=未采集）；可选增量字段，旧 PM 不发。
 	ReportStage     string    `json:"report_stage" gorm:"column:report_stage;default:''"`
 	Progress        int       `json:"progress"`
@@ -226,7 +229,7 @@ func (r *Runner) stageProjectProjection(ctx context.Context, a ProjectionAttempt
 	})
 }
 
-const projectInsertColumns = "tenant_id, snapshot_id, project_id, name, customer, customer_id, contract, contract_id, category, team, manager, manager_identity_id, owner_org_id, owner_identity_id, status, report_stage, progress, risk, in_flight, service_items, created_at, updated_at, source_updated_at"
+const projectInsertColumns = "tenant_id, snapshot_id, project_id, name, customer, customer_id, contract, contract_id, category, team, manager, manager_identity_id, owner_org_id, owner_identity_id, status, source_kind, report_stage, progress, risk, in_flight, service_items, created_at, updated_at, source_updated_at"
 
 func (r *Runner) publishProjectProjection(ctx context.Context, a ProjectionAttempt, s ProjectSnapshotSummary) error {
 	return r.aggregationWrite(ctx, func(tx *gorm.DB) error {
