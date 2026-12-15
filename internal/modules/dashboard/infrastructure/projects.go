@@ -42,7 +42,7 @@ func (repository *GORMRepository) ListProjects(ctx context.Context, tenantID str
 		if err = query.Count(&result.Total).Error; err != nil {
 			return err
 		}
-		if err = query.Select("project_id,name,status,manager,owner_org_id,service_items,report_stage,risk,in_flight").Order("source_updated_at DESC, project_id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Scan(&result.Items).Error; err != nil {
+		if err = query.Select("project_id,name,source_kind,status,manager,owner_org_id,service_items,report_stage,risk,in_flight").Order("source_updated_at DESC, project_id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Scan(&result.Items).Error; err != nil {
 			return err
 		}
 		var source struct{ UpdatedAt *string }

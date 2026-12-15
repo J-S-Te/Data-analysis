@@ -35,7 +35,7 @@ func freshnessTestDB(t *testing.T) *gorm.DB {
 			amount_minor INTEGER, currency TEXT, end_date DATE, start_date DATE,
 			owner_org_id TEXT, updated_at DATETIME)`,
 		`CREATE TABLE dim_project (
-			tenant_id TEXT, project_id TEXT, status TEXT, report_stage TEXT NOT NULL DEFAULT '', health TEXT,
+			tenant_id TEXT, project_id TEXT, status TEXT, source_kind TEXT NOT NULL DEFAULT '', report_stage TEXT NOT NULL DEFAULT '', health TEXT,
 			owner_org_id TEXT, snapshot_id TEXT, risk BOOLEAN, in_flight BOOLEAN, service_items INTEGER, source_updated_at DATETIME, created_at DATETIME, updated_at DATETIME)`,
 		`CREATE TABLE sync_source (
 			id TEXT, tenant_id TEXT, subsystem_code TEXT, db_schema TEXT, enabled BOOLEAN,
